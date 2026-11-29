@@ -88,7 +88,15 @@ fn render_context_server_timeout(
         files: USER | PROJECT,
     });
 
-    item.render(settings_window, 0, false, false, window, cx)
+    item.render(
+        settings_window,
+        "ai.general.mcp_servers",
+        0,
+        false,
+        false,
+        window,
+        cx,
+    )
 }
 
 fn get_context_server_store(
@@ -1015,8 +1023,7 @@ fn render_form_field(
     let control = input_box(editor, cx).into_any_element();
     crate::render_settings_item_layout(
         settings_window,
-        title,
-        description,
+        &crate::SettingText::unscoped(title, description),
         control,
         None,
         None,
@@ -1085,8 +1092,7 @@ fn render_kv_section(
 
     crate::render_settings_item_layout(
         settings_window,
-        title,
-        description,
+        &crate::SettingText::unscoped(title, description),
         control,
         None,
         None,

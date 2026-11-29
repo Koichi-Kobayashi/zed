@@ -536,7 +536,7 @@ fn general_page(cx: &App) -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "UI Language Pack",
-                description: "Choose the language of the application menus.",
+                description: "Choose the display language for menus and Settings.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("ui_language_pack"),

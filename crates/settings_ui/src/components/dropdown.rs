@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use gpui::{App, ElementId, IntoElement, RenderOnce, SharedString};
-use heck::ToTitleCase as _;
+use heck::{ToSnakeCase as _, ToTitleCase as _};
 use ui::{
     ButtonSize, ContextMenu, Disableable as _, DropdownMenu, DropdownStyle, FluentBuilder as _,
     IconPosition, px,
@@ -17,6 +17,7 @@ pub struct EnumVariantDropdown {
     disabled: bool,
     aria_label: Option<SharedString>,
     aria_description: Option<SharedString>,
+    translation_key: Option<String>,
     on_change: Rc<dyn Fn(usize, &mut ui::Window, &mut App) + 'static>,
 }
 
@@ -55,12 +56,18 @@ impl EnumVariantDropdown {
             disabled: false,
             aria_label: None,
             aria_description: None,
+            translation_key: None,
             on_change: Rc::new(on_change),
         }
     }
 
     pub fn title_case(mut self, title_case: bool) -> Self {
         self.should_do_title_case = title_case;
+        self
+    }
+
+    pub fn translation_key(mut self, key: &str) -> Self {
+        self.translation_key = Some(key.to_owned());
         self
     }
 
@@ -92,51 +99,52 @@ impl EnumVariantDropdown {
 impl RenderOnce for EnumVariantDropdown {
     fn render(self, window: &mut ui::Window, cx: &mut ui::App) -> impl gpui::IntoElement {
         let current_value_label = self.labels[self.selected_index];
+        let label_text = |variant: &str, cx: &App| {
+            let label = if self.should_do_title_case {
+                variant.to_title_case()
+            } else {
+                variant.to_string()
+            };
+            self.translation_key
+                .as_ref()
+                .and_then(|key| {
+                    let key = format!("{key}.options.{}", variant.to_snake_case());
+                    extension::UiTranslations::get_setting(&key, cx)
+                })
+                .unwrap_or_else(|| crate::common_setting_text(label, cx))
+        };
 
-        let context_menu = window.use_keyed_state(current_value_label, cx, |window, cx| {
-            ContextMenu::new(window, cx, move |mut menu, _, _| {
-                for (index, &label) in self.labels.iter().enumerate() {
-                    let on_change = self.on_change.clone();
-                    menu = menu.toggleable_entry(
-                        if self.should_do_title_case {
-                            label.to_title_case()
-                        } else {
-                            label.to_string()
-                        },
-                        index == self.selected_index,
-                        IconPosition::End,
-                        None,
-                        move |window, cx| {
-                            on_change(index, window, cx);
-                        },
-                    );
-                }
-                menu
-            })
+        let current_value_label = label_text(current_value_label, cx);
+        let context_menu = ContextMenu::build(window, cx, |mut menu, _, cx| {
+            for (index, &label) in self.labels.iter().enumerate() {
+                let on_change = self.on_change.clone();
+                menu = menu.toggleable_entry(
+                    label_text(label, cx),
+                    index == self.selected_index,
+                    IconPosition::End,
+                    None,
+                    move |window, cx| {
+                        on_change(index, window, cx);
+                    },
+                );
+            }
+            menu
         });
 
-        DropdownMenu::new(
-            self.id,
-            if self.should_do_title_case {
-                current_value_label.to_title_case()
-            } else {
-                current_value_label.to_string()
-            },
-            context_menu,
-        )
-        .when_some(self.aria_label, |this, label| this.aria_label(label))
-        .when_some(self.aria_description, |this, description| {
-            this.aria_description(description)
-        })
-        .disabled(self.disabled)
-        .when_some(self.tab_index, |elem, tab_index| elem.tab_index(tab_index))
-        .trigger_size(ButtonSize::Medium)
-        .style(DropdownStyle::Outlined)
-        .attach(gpui::Anchor::BottomRight)
-        .offset(gpui::Point {
-            x: px(0.0),
-            y: px(2.0),
-        })
-        .into_any_element()
+        DropdownMenu::new(self.id, current_value_label, context_menu)
+            .when_some(self.aria_label, |this, label| this.aria_label(label))
+            .when_some(self.aria_description, |this, description| {
+                this.aria_description(description)
+            })
+            .disabled(self.disabled)
+            .when_some(self.tab_index, |elem, tab_index| elem.tab_index(tab_index))
+            .trigger_size(ButtonSize::Medium)
+            .style(DropdownStyle::Outlined)
+            .attach(gpui::Anchor::BottomRight)
+            .offset(gpui::Point {
+                x: px(0.0),
+                y: px(2.0),
+            })
+            .into_any_element()
     }
 }

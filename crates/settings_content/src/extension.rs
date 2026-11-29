@@ -26,7 +26,7 @@ pub struct ExtensionSettingsContent {
     pub suggest_extensions: bool,
     /// The capabilities granted to extensions.
     pub granted_extension_capabilities: Option<Vec<ExtensionCapabilityContent>>,
-    /// The installed extension whose translations are used for application menus.
+    /// The installed extension whose translations are used for menus and Settings.
     pub ui_language_pack: Option<UiLanguagePack>,
 }
 

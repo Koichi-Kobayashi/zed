@@ -8,8 +8,10 @@ use gpui::{App, Global, SharedString};
 use sha2::{Digest, Sha256};
 
 #[derive(Default, PartialEq, Eq, serde::Serialize)]
-#[serde(transparent)]
-pub struct UiTranslations(BTreeMap<String, SharedString>);
+pub struct UiTranslations {
+    menu: BTreeMap<String, SharedString>,
+    settings: BTreeMap<String, SharedString>,
+}
 
 impl Global for UiTranslations {}
 
@@ -39,23 +41,64 @@ impl UiTranslations {
             "translation file exceeds 1 MiB"
         );
 
-        let translations: BTreeMap<String, String> = serde_json::from_slice(&bytes)?;
-        Ok(Self(
-            translations
+        type Labels = BTreeMap<String, String>;
+
+        #[derive(Default, serde::Deserialize)]
+        #[serde(default, deny_unknown_fields)]
+        struct Sections {
+            menu: Labels,
+            settings: Labels,
+        }
+
+        #[derive(serde::Deserialize)]
+        #[serde(untagged)]
+        enum Catalog {
+            Sectioned(Sections),
+            Legacy(Labels),
+        }
+
+        fn nonempty(labels: Labels) -> BTreeMap<String, SharedString> {
+            labels
                 .into_iter()
                 .filter(|(_, value)| !value.trim().is_empty())
                 .map(|(key, value)| (key, value.into()))
-                .collect(),
-        ))
+                .collect()
+        }
+
+        let Sections { menu, settings } = match serde_json::from_slice(&bytes)? {
+            Catalog::Sectioned(sections) => sections,
+            Catalog::Legacy(menu) => Sections {
+                menu,
+                ..Sections::default()
+            },
+        };
+        Ok(Self {
+            menu: nonempty(menu),
+            settings: nonempty(settings),
+        })
     }
 
     pub fn digest(&self) -> Result<String> {
-        // The ordered catalog gives equivalent packs the same identity despite JSON formatting.
-        Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(self)?)))
+        // Keep existing menu-only packs recognizable by their original digest.
+        let catalog = if self.settings.is_empty() {
+            serde_json::to_vec(&self.menu)?
+        } else {
+            serde_json::to_vec(self)?
+        };
+        Ok(format!("{:x}", Sha256::digest(catalog)))
     }
 
     pub fn get(label: &str, cx: &App) -> Option<SharedString> {
-        cx.try_global::<Self>()?.0.get(label).cloned()
+        cx.try_global::<Self>()?.menu.get(label).cloned()
+    }
+
+    pub fn get_setting(label: &str, cx: &App) -> Option<SharedString> {
+        cx.try_global::<Self>()?.settings.get(label).cloned()
+    }
+
+    pub fn settings_text(label: impl Into<SharedString>, cx: &App) -> SharedString {
+        let label = label.into();
+        Self::get_setting(&label, cx).unwrap_or(label)
     }
 }
 
@@ -74,6 +117,10 @@ mod tests {
             UiTranslations::from_reader(r#"{"File":"ファイル","Edit":"変更"}"#.as_bytes())?;
 
         assert_eq!(original.digest()?, reordered.digest()?);
+        let sectioned = UiTranslations::from_reader(
+            r#"{"menu":{"Edit":"編集","File":"ファイル"}}"#.as_bytes(),
+        )?;
+        assert_eq!(original.digest()?, sectioned.digest()?);
         assert_ne!(original.digest()?, changed.digest()?);
         Ok(())
     }
@@ -84,20 +131,37 @@ mod tests {
         let translations = UiTranslations::from_reader(catalog.as_bytes())?;
 
         assert_eq!(
-            translations.0.get("File").map(|label| label.as_str()),
+            translations.menu.get("File").map(|label| label.as_str()),
             Some("ファイル")
         );
-        assert_eq!(translations.0.len(), 1);
+        assert_eq!(translations.menu.len(), 1);
         Ok(())
     }
 
     #[test]
     fn test_stores_imported_translations_as_a_catalog() -> anyhow::Result<()> {
-        let translations = UiTranslations::from_reader(r#"{"File":"ファイル"}"#.as_bytes())?;
+        let translations = UiTranslations::from_reader(
+            r#"{"menu":{"General":"全般メニュー"},"settings":{"General":"全般","Edit":"  "}}"#
+                .as_bytes(),
+        )?;
         let stored_catalog = serde_json::to_vec(&translations)?;
         let reloaded = UiTranslations::from_reader(stored_catalog.as_slice())?;
 
-        assert_eq!(reloaded.0, translations.0);
+        assert_eq!(reloaded.menu, translations.menu);
+        assert_eq!(reloaded.settings, translations.settings);
+        assert_eq!(
+            reloaded.menu.get("General").map(|label| label.as_str()),
+            Some("全般メニュー")
+        );
+        assert_eq!(
+            reloaded.settings.get("General").map(|label| label.as_str()),
+            Some("全般")
+        );
+        assert!(!reloaded.settings.contains_key("Edit"));
+        assert_ne!(
+            reloaded.digest()?,
+            UiTranslations::from_reader(r#"{"General":"全般メニュー"}"#.as_bytes())?.digest()?
+        );
         Ok(())
     }
 

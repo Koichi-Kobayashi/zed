@@ -197,8 +197,7 @@ pub fn render_ollama_model_picker(
     field: SettingField<settings::OllamaModelName>,
     file: SettingsUiFile,
     _metadata: Option<&SettingsFieldMetadata>,
-    title: &'static str,
-    description: &'static str,
+    text: &crate::SettingText,
     _window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
@@ -235,9 +234,9 @@ pub fn render_ollama_model_picker(
     PopoverMenu::new("ollama-model-picker")
         .trigger(
             render_picker_trigger_button("ollama_model_picker_trigger".into(), trigger_value)
-                .aria_label(title)
-                .when(!description.is_empty(), |this| {
-                    this.aria_description(description)
+                .aria_label(text.label(cx))
+                .when(!text.description.is_empty(), |this| {
+                    this.aria_description(text.description(cx))
                 }),
         )
         .menu(move |window, cx| {

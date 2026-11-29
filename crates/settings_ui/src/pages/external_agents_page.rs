@@ -498,8 +498,10 @@ fn render_custom_agent_form_page(
         .child(
             crate::render_settings_item_layout(
                 settings_window,
-                "Agent Name",
-                "Required. A unique name used to identify this agent.",
+                &crate::SettingText::unscoped(
+                    "Agent Name",
+                    "Required. A unique name used to identify this agent.",
+                ),
                 input_box(&form.name, cx).into_any_element(),
                 None,
                 None,
@@ -512,8 +514,10 @@ fn render_custom_agent_form_page(
         .child(
             crate::render_settings_item_layout(
                 settings_window,
-                "Command",
-                "Required. Path to the executable that launches the agent.",
+                &crate::SettingText::unscoped(
+                    "Command",
+                    "Required. Path to the executable that launches the agent.",
+                ),
                 input_box(&form.command, cx).into_any_element(),
                 None,
                 None,
@@ -526,8 +530,10 @@ fn render_custom_agent_form_page(
         .child(
             crate::render_settings_item_layout(
                 settings_window,
-                "Arguments",
-                "Space-separated arguments passed to the command.",
+                &crate::SettingText::unscoped(
+                    "Arguments",
+                    "Space-separated arguments passed to the command.",
+                ),
                 input_box(&form.args, cx).into_any_element(),
                 None,
                 None,
@@ -633,8 +639,10 @@ fn render_env_section(
 
     crate::render_settings_item_layout(
         settings_window,
-        "Environment Variables",
-        "Environment variables provided to the agent process.",
+        &crate::SettingText::unscoped(
+            "Environment Variables",
+            "Environment variables provided to the agent process.",
+        ),
         control,
         None,
         None,
