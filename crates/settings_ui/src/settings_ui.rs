@@ -3122,7 +3122,10 @@ impl SettingsWindow {
                                         }),
                                     )
                                     .style(DropdownStyle::Subtle)
-                                    .trigger_tooltip(Tooltip::text("View Other Projects"))
+                                    .trigger_tooltip(Tooltip::text(common_setting_text(
+                                        "View Other Projects",
+                                        cx,
+                                    )))
                                     .trigger_icon(IconName::ChevronDown)
                                     .attach(gpui::Anchor::BottomLeft)
                                     .offset(gpui::Point {
@@ -3218,7 +3221,11 @@ impl SettingsWindow {
         h_flex()
             .id("settings-ui-search")
             .role(Role::SearchInput)
-            .aria_label("Search Settings")
+            .aria_label(scoped_setting_text(
+                "common.search_settings_accessibility",
+                "Search Settings",
+                cx,
+            ))
             .aria_value(a11y_value)
             .track_focus(&self.search_bar.focus_handle(cx))
             .a11y_synthetic_children(a11y_text_runs)
@@ -3239,7 +3246,7 @@ impl SettingsWindow {
                     IconButton::new("clear-btn", IconName::Close)
                         .icon_color(Color::Muted)
                         .icon_size(IconSize::Small)
-                        .tooltip(Tooltip::text("Clear"))
+                        .tooltip(Tooltip::text(common_setting_text("Clear", cx)))
                         .on_click(cx.listener(|settings_window, _, window, cx| {
                             settings_window.clear_search(window, cx);
                         })),
@@ -3801,7 +3808,7 @@ impl SettingsWindow {
             }))
             .id("settings-ui-page")
             .role(Role::Group)
-            .aria_label("Settings Content")
+            .aria_label(common_setting_text("Settings Content", cx))
             .size_full();
 
         let has_active_search = !self.search_bar.read(cx).is_empty(cx);
@@ -4123,16 +4130,21 @@ impl SettingsWindow {
                         })
                         .when(is_skills_page, |this| {
                             this.child(
-                                Button::new("open-skill-creator", "Create Skill")
-                                    .tab_index(0_isize)
-                                    .style(ButtonStyle::OutlinedGhost)
-                                    .on_click(cx.listener(|this, _, window, cx| {
+                                Button::new(
+                                    "open-skill-creator",
+                                    common_setting_text("Create Skill", cx),
+                                )
+                                .tab_index(0_isize)
+                                .style(ButtonStyle::OutlinedGhost)
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
                                         this.open_skill_creator_sub_page(
                                             pages::SkillCreatorOpenMode::Form,
                                             window,
                                             cx,
                                         );
-                                    })),
+                                    },
+                                )),
                             )
                         })
                         .when(is_external_agents_page, |this| {
@@ -4176,17 +4188,26 @@ impl SettingsWindow {
                         v_flex()
                             .my_0p5()
                             .gap_0p5()
-                            .child(Label::new(label))
-                            .child(Label::new(error).size(LabelSize::Small).color(Color::Muted)),
+                            .child(Label::new(common_setting_text(label, cx)))
+                            .child(
+                                Label::new(common_setting_text(error, cx))
+                                    .size(LabelSize::Small)
+                                    .color(Color::Muted),
+                            ),
                     )
                     .action_slot(
                         div().pr_1().pb_1().child(
-                            Button::new("fix-in-json", "Fix in settings.json")
-                                .tab_index(0_isize)
-                                .style(ButtonStyle::Tinted(ui::TintColor::Warning))
-                                .on_click(cx.listener(|this, _, window, cx| {
+                            Button::new(
+                                "fix-in-json",
+                                common_setting_text("Fix in settings.json", cx),
+                            )
+                            .tab_index(0_isize)
+                            .style(ButtonStyle::Tinted(ui::TintColor::Warning))
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
                                     this.open_current_settings_file(window, cx);
-                                })),
+                                },
+                            )),
                         ),
                     )
             }
@@ -4248,18 +4269,19 @@ impl SettingsWindow {
                         v_flex()
                             .my_0p5()
                             .gap_0p5()
-                            .child(Label::new("Restricted Mode"))
+                            .child(Label::new(common_setting_text("Restricted Mode", cx)))
                             .child(
-                                Label::new(
+                                Label::new(common_setting_text(
                                     "This project is in restricted mode. Some project settings may not apply.",
-                                )
+                                    cx,
+                                ))
                                 .size(LabelSize::Small)
                                 .color(Color::Muted),
                             ),
                     )
                     .action_slot(
                         div().pr_2().pb_1().child(
-                            Button::new("manage-trust", "Manage Trust")
+                            Button::new("manage-trust", common_setting_text("Manage Trust", cx))
                                 .style(ButtonStyle::Tinted(ui::TintColor::Warning))
                                 .on_click(cx.listener(move |_this, _, window, cx| {
                                     if let Some(original_window) = original_window {
@@ -8243,6 +8265,42 @@ pub mod test {
                 section_item_text("appearance.ui_font", "Font Features", "description", "", cx).as_str(),
                 "画面の操作項目の描画で有効にする OpenType 機能を指定します。"
             );
+            for (page_title, title, localized_title, localized_description) in [
+                (
+                    "Editor",
+                    "Code Lens",
+                    "Code Lens",
+                    "言語サーバーが提供する Code Lens の表示方法を選びます。",
+                ),
+                (
+                    "Editor",
+                    "LSP Document Colors",
+                    "LSP のドキュメントカラー",
+                    "LSP が返す色のプレビューをエディターで表示する方法を選びます。",
+                ),
+                (
+                    "AI",
+                    "Display Mode",
+                    "編集予測の表示モード",
+                    "バッファーに編集予測のプレビューを表示するタイミングを選びます。「積極的に表示」はインラインに表示し、「控えめに表示」は修飾キーを押している間だけ表示します。",
+                ),
+            ] {
+                let page = settings.pages.iter().find(|page| page.title == page_title)
+                    .expect("settings page exists");
+                let mut section = "General";
+                let text = page.items.iter().find_map(|item| match item {
+                    SettingsPageItem::SectionHeader(header) => {
+                        section = header;
+                        None
+                    }
+                    SettingsPageItem::SettingItem(item) if item.title == title => {
+                        Some(SettingText::new(&settings_section_key(page_title, section), item))
+                    }
+                    _ => None,
+                }).expect("setting exists in the assembled page");
+                assert_eq!(text.label(cx).as_str(), localized_title);
+                assert_eq!(text.description(cx).as_str(), localized_description);
+            }
             settings.visible_page_items().any(|(_, item)| {
                 matches!(item, SettingsPageItem::SettingItem(item) if item.title == "Telemetry Diagnostics")
             })
