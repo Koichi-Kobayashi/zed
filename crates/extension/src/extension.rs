@@ -5,6 +5,7 @@ mod extension_host_proxy;
 mod extension_manifest;
 mod extension_resources;
 mod types;
+mod ui_translations;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -24,6 +25,7 @@ pub use crate::extension_host_proxy::*;
 pub use crate::extension_manifest::*;
 pub use crate::extension_resources::*;
 pub use crate::types::*;
+pub use crate::ui_translations::UiTranslations;
 
 /// Initializes the `extension` crate.
 pub fn init(cx: &mut App) {

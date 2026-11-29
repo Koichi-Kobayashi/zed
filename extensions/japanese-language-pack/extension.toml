@@ -1,0 +1,5 @@
+id = "japanese-language-pack"
+name = "Japanese Language Pack"
+version = "0.0.1"
+schema_version = 1
+description = "Japanese translations for the Zed application menus."

@@ -26,7 +26,13 @@ pub struct ExtensionSettingsContent {
     pub suggest_extensions: bool,
     /// The capabilities granted to extensions.
     pub granted_extension_capabilities: Option<Vec<ExtensionCapabilityContent>>,
+    /// The installed extension whose translations are used for application menus.
+    pub ui_language_pack: Option<UiLanguagePack>,
 }
+
+#[derive(Debug, PartialEq, Clone, Serialize, Deserialize, JsonSchema, MergeFrom)]
+#[serde(transparent)]
+pub struct UiLanguagePack(pub String);
 
 impl Default for ExtensionSettingsContent {
     fn default() -> Self {
@@ -35,6 +41,7 @@ impl Default for ExtensionSettingsContent {
             auto_update_extensions: HashMap::default(),
             suggest_extensions: true,
             granted_extension_capabilities: None,
+            ui_language_pack: None,
         }
     }
 }

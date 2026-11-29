@@ -2406,6 +2406,9 @@
   },
   // Whether to suggest installing extensions based on the files you open.
   "suggest_extensions": true,
+  // The ID of the extension that translates the application menus.
+  // With no language pack selected, Zed uses the built-in English labels.
+  "ui_language_pack": null,
   // The capabilities granted to extensions.
   //
   // This list can be customized to restrict what extensions are able to do.

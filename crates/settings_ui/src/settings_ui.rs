@@ -6,14 +6,15 @@ use agent_skills::SkillIndex;
 use anyhow::{Context as _, Result};
 use cloud_api_types::OrganizationConfiguration;
 use editor::{Editor, EditorEvent};
+use extension_host::ExtensionStore;
 use futures::{StreamExt, channel::mpsc};
 use fuzzy::StringMatchCandidate;
 use gpui::{
     Action, App, AsyncApp, AvailableSpace, ClipboardItem, DEFAULT_ADDITIONAL_WINDOW_SIZE, Div,
-    Entity, FocusHandle, Focusable, Global, KeyContext, ListState, ReadGlobal as _, Role,
-    ScrollHandle, Stateful, Subscription, Task, TitlebarOptions, UniformListScrollHandle,
-    WeakEntity, Window, WindowBounds, WindowHandle, WindowOptions, actions, container_query, div,
-    list, point, prelude::*, px, uniform_list,
+    Entity, FocusHandle, Focusable, Global, KeyContext, ListState, PathPromptOptions,
+    ReadGlobal as _, Role, ScrollHandle, Stateful, Subscription, Task, TitlebarOptions,
+    UniformListScrollHandle, WeakEntity, Window, WindowBounds, WindowHandle, WindowOptions,
+    actions, container_query, div, list, point, prelude::*, px, uniform_list,
 };
 
 use language::Buffer;
@@ -44,6 +45,7 @@ use ui::{
 };
 
 use util::{ResultExt as _, paths::PathStyle, rel_path::RelPath};
+use workspace::notifications::DetachAndPromptErr as _;
 use workspace::{
     AppState, MultiWorkspace, OpenOptions, OpenVisible, Workspace, WorkspaceSettings,
     client_side_decorations,
@@ -551,6 +553,7 @@ fn init_renderers(cx: &mut App) {
         .add_basic_renderer::<bool>(render_toggle_button)
         .add_basic_renderer::<String>(render_text_field)
         .add_basic_renderer::<SharedString>(render_text_field)
+        .add_basic_renderer::<settings::UiLanguagePack>(render_ui_language_pack)
         .add_basic_renderer::<settings::SaturatingBool>(render_toggle_button)
         .add_basic_renderer::<settings::CursorShape>(render_dropdown)
         .add_basic_renderer::<settings::RestoreOnStartupBehavior>(render_dropdown)
@@ -1155,9 +1158,13 @@ impl SettingsPageItem {
 
                 let field_renderer =
                     renderers.get(&AnySettingField::type_id(setting_item.field.as_ref()));
+                let accepts_missing_value = setting_item
+                    .metadata
+                    .as_deref()
+                    .is_some_and(|metadata| metadata.treat_missing_text_as_empty);
                 let field_renderer_or_warning =
                     field_renderer.ok_or("NO RENDERER").and_then(|renderer| {
-                        if cfg!(debug_assertions) && !found {
+                        if cfg!(debug_assertions) && !found && !accepts_missing_value {
                             Err("NO DEFAULT")
                         } else {
                             Ok(renderer)
@@ -1798,6 +1805,14 @@ impl SettingsWindow {
         .detach();
 
         let current_file = SettingsUiFile::User;
+        if let Some(store) = ExtensionStore::try_global(cx) {
+            cx.subscribe(&store, |_, _, event: &extension_host::Event, cx| {
+                if matches!(event, extension_host::Event::ExtensionsUpdated) {
+                    cx.notify();
+                }
+            })
+            .detach();
+        }
         let search_bar = cx.new(|cx| {
             let mut editor = Editor::single_line(window, cx);
             editor.set_placeholder_text("Search settings…", window, cx);
@@ -4992,6 +5007,142 @@ fn get_current_value<'a, T>(
     })
 }
 
+fn render_ui_language_pack(
+    field: SettingField<settings::UiLanguagePack>,
+    file: SettingsUiFile,
+    _metadata: Option<&SettingsFieldMetadata>,
+    _title: &'static str,
+    _description: &'static str,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let store = ExtensionStore::try_global(cx);
+    let selected = SettingsStore::global(cx)
+        .get_value_from_file(file.to_settings(), field.pick)
+        .1;
+    let selected_digest = store.as_ref().and_then(|store| {
+        let selected = selected?;
+        store
+            .read(cx)
+            .installed_extensions()
+            .get(selected.0.as_str())?
+            .ui_translations_digest
+            .as_deref()
+    });
+    let mut packs = store.as_ref().map_or_else(Vec::new, |store| {
+        store
+            .read(cx)
+            .ui_language_packs()
+            .map(|(id, entry)| {
+                let active = selected_digest
+                    .is_some_and(|digest| entry.ui_translations_digest.as_deref() == Some(digest));
+                (id.to_owned(), entry.manifest.name.clone(), active)
+            })
+            .collect::<Vec<_>>()
+    });
+    packs.sort_by(|left, right| left.1.cmp(&right.1));
+    let active_pack = packs.iter().find(|(_, _, active)| *active);
+    let label = active_pack
+        .map_or("English (default)", |(_, name, _)| name)
+        .to_owned();
+    let english_is_active = active_pack.is_none();
+    let choices = ContextMenu::build(window, cx, move |mut menu, _, _| {
+        menu = menu.toggleable_entry(
+            "English (default)",
+            english_is_active,
+            IconPosition::End,
+            None,
+            |window, cx| {
+                window
+                    .spawn(cx, async move |cx| select_ui_language_pack(None, cx).await)
+                    .detach_and_prompt_err(
+                        "Could not change the UI language",
+                        window,
+                        cx,
+                        |_, _, _| None,
+                    );
+            },
+        );
+        for (id, name, active) in packs {
+            menu =
+                menu.toggleable_entry(name, active, IconPosition::End, None, move |window, cx| {
+                    let pack = settings::UiLanguagePack(id.clone());
+                    window
+                        .spawn(cx, async move |cx| {
+                            select_ui_language_pack(Some(pack), cx).await
+                        })
+                        .detach_and_prompt_err(
+                            "Could not change the UI language",
+                            window,
+                            cx,
+                            |_, _, _| None,
+                        );
+                });
+        }
+        menu
+    });
+
+    h_flex()
+        .gap_2()
+        .child(
+            div()
+                .debug_selector(|| "ui-language-pack-picker".into())
+                .child(DropdownMenu::new("ui-language-pack", label, choices).tab_index(0)),
+        )
+        .child(
+            Button::new("add-ui-language-pack", "Add Language Pack…")
+                .style(ButtonStyle::Outlined)
+                .tab_index(0_isize)
+                .disabled(store.is_none())
+                .on_click(move |_, window, cx| {
+                    let Some(store) = store.clone() else {
+                        return;
+                    };
+                    let picker = cx.prompt_for_paths(PathPromptOptions {
+                        files: true,
+                        directories: false,
+                        multiple: false,
+                        prompt: Some("Select a JSON language pack".into()),
+                    });
+                    window
+                        .spawn(cx, async move |cx| {
+                            let Some(path) =
+                                picker.await??.and_then(|paths| paths.into_iter().next())
+                            else {
+                                return Ok(());
+                            };
+                            let id = store
+                                .update(cx, |store, cx| store.import_ui_language_pack(path, cx))
+                                .await?;
+                            select_ui_language_pack(Some(settings::UiLanguagePack(id)), cx).await
+                        })
+                        .detach_and_prompt_err(
+                            "Could not add the UI language pack",
+                            window,
+                            cx,
+                            |_, _, _| None,
+                        );
+                }),
+        )
+        .into_any_element()
+}
+
+async fn select_ui_language_pack(
+    pack: Option<settings::UiLanguagePack>,
+    cx: &mut gpui::AsyncWindowContext,
+) -> Result<()> {
+    let save = cx.update(|_, cx| {
+        SettingsStore::global(cx).update_settings_file_with_completion(
+            <dyn fs::Fs>::global(cx),
+            move |settings, _| {
+                settings.extension.ui_language_pack = pack;
+            },
+        )
+    })?;
+    save.await??;
+    Ok(())
+}
+
 fn render_text_field<T: From<String> + Into<String> + AsRef<str> + Clone>(
     field: SettingField<T>,
     file: SettingsUiFile,
@@ -7731,6 +7882,92 @@ pub mod test {
             gpui::size(width, content_height + px(40.)),
             |_, _| view.clone().into_any_element(),
         );
+    }
+
+    #[gpui::test]
+    async fn test_ui_language_pack_dropdown_saves_selection_and_restores_english(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        // Extension host initialization can wake the test executor from the filesystem runtime.
+        cx.executor().allow_parking();
+        let app_state = cx.update(|cx| {
+            register_settings(cx);
+            init_renderers(cx);
+            release_channel::init("0.0.0".parse().expect("test version is valid"), cx);
+            extension::init(cx);
+            let app_state = AppState::test(cx);
+            AppState::set_global(app_state.clone(), cx);
+            app_state
+        });
+        app_state.fs.as_fake().insert_tree(paths::extensions_dir(), serde_json::json!({
+            "installed": {
+                "japanese-language-pack": {
+                    "extension.toml": "id = 'japanese-language-pack'\nname = 'Japanese Language Pack'\nversion = '0.0.1'\nschema_version = 1",
+                    "ui-translations.json": r#"{"File":"ファイル"}"#,
+                },
+            }
+        })).await;
+        app_state
+            .fs
+            .create_dir(
+                paths::settings_file()
+                    .parent()
+                    .expect("settings file has a parent"),
+            )
+            .await
+            .expect("create settings directory");
+        app_state
+            .fs
+            .as_fake()
+            .insert_file(paths::settings_file(), b"{}".to_vec())
+            .await;
+
+        cx.update(|cx| {
+            extension_host::init(
+                extension::ExtensionHostProxy::global(cx),
+                app_state.fs.clone(),
+                app_state.client.clone(),
+                app_state.node_runtime.clone(),
+                cx,
+            );
+        });
+        cx.executor()
+            .advance_clock(extension_host::RELOAD_DEBOUNCE_DURATION);
+
+        let (_, visual) = cx.add_window_view(|window, cx| {
+            let item = page_data::settings_data(cx)
+                .into_iter()
+                .flat_map(|page| page.items.into_vec())
+                .find(|item| matches!(item, SettingsPageItem::SettingItem(item) if item.field.json_path() == Some("ui_language_pack")))
+                .expect("language pack is registered in Settings");
+            TestSettingsPage(cx.new(|cx| {
+                settings_window_with_items(vec![item], window, cx)
+            }))
+        });
+
+        for (choice, expected) in [
+            (
+                "MENU_ITEM-Japanese Language Pack",
+                Some("japanese-language-pack"),
+            ),
+            ("MENU_ITEM-English (default)", None),
+        ] {
+            visual.update(|window, cx| window.draw(cx).clear(cx));
+            let picker = visual
+                .debug_bounds("ui-language-pack-picker")
+                .expect("language pack dropdown is visible");
+            visual.simulate_click(picker.center(), gpui::Modifiers::default());
+            visual.update(|window, cx| window.draw(cx).clear(cx));
+            let choice = visual
+                .debug_bounds(choice)
+                .expect("language pack option is visible");
+            visual.simulate_click(choice.center(), gpui::Modifiers::default());
+            visual.run_until_parked();
+            visual.update(|_, cx| {
+                let settings = extension_host::ExtensionSettings::get_global(cx);
+                assert_eq!(settings.ui_language_pack.as_deref(), expected);
+            });
+        }
     }
 
     struct TestSettingsPage(Entity<SettingsWindow>);

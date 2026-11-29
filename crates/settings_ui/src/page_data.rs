@@ -517,7 +517,7 @@ fn general_page(cx: &App) -> SettingsPage {
         ]
     }
 
-    fn extensions_section() -> [SettingsPageItem; 2] {
+    fn extensions_section() -> [SettingsPageItem; 3] {
         [
             SettingsPageItem::SectionHeader("Extensions"),
             SettingsPageItem::SettingItem(SettingItem {
@@ -532,6 +532,23 @@ fn general_page(cx: &App) -> SettingsPage {
                     },
                 }),
                 metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "UI Language Pack",
+                description: "Choose the language of the application menus.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("ui_language_pack"),
+                    pick: |settings_content| settings_content.extension.ui_language_pack.as_ref(),
+                    write: |settings_content, value, _| {
+                        settings_content.extension.ui_language_pack = value;
+                    },
+                }),
+                metadata: Some(Box::new(SettingsFieldMetadata {
+                    treat_missing_text_as_empty: true,
+                    ..Default::default()
+                })),
                 files: USER,
             }),
         ]

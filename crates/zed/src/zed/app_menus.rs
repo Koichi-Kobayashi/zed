@@ -1,10 +1,149 @@
+use std::sync::Arc;
+
+use anyhow::{Context as _, Result};
 use collab_ui::collab_panel;
-use gpui::{App, Menu, MenuItem, OsAction};
+use extension::UiTranslations;
+use extension_host::{Event, ExtensionSettings, ExtensionStore};
+use fs::Fs;
+use gpui::{App, AppContext as _, Context, Entity, Menu, MenuItem, OsAction, Task};
 use project::DisableAiSettings;
 use release_channel::ReleaseChannel;
-use settings::Settings;
+use settings::{Settings, SettingsStore};
 use terminal_view::terminal_panel;
+use workspace::notifications::{
+    NotificationId, dismiss_app_notification, show_app_notification,
+    simple_message_notification::MessageNotification,
+};
 use zed_actions::{Quit, assistant, debug_panel, dev, git_panel, project_panel};
+
+#[derive(Default)]
+struct MenuTranslationLoader {
+    selected_extension: Option<Arc<str>>,
+    // Replacing this task prevents an older pack from applying after a settings change.
+    load: Option<Task<()>>,
+}
+
+impl MenuTranslationLoader {
+    fn reload(
+        &mut self,
+        store: &Entity<ExtensionStore>,
+        fs: &Arc<dyn Fs>,
+        extensions_updated: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let selected_extension = ExtensionSettings::get_global(cx).ui_language_pack.clone();
+        if selected_extension == self.selected_extension && !extensions_updated {
+            return;
+        }
+        self.selected_extension = selected_extension.clone();
+
+        let store = store.read(cx);
+        let path = selected_extension
+            .filter(|id| {
+                // Keep the setting from being interpreted as a path outside the extension directory.
+                !id.is_empty()
+                    && id
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+                    && store.installed_extensions().contains_key(id)
+            })
+            .map(|id| {
+                store
+                    .installed_dir
+                    .join(id.as_ref())
+                    .join(UiTranslations::FILE_NAME)
+            });
+        let Some(path) = path else {
+            self.load = None;
+            apply_menu_translations(Ok(UiTranslations::default()), cx);
+            return;
+        };
+
+        let fs = fs.clone();
+        let load = cx.background_spawn(async move {
+            UiTranslations::load(fs.as_ref(), &path)
+                .await
+                .with_context(|| format!("loading {}", path.display()))
+        });
+        self.load = Some(cx.spawn(async move |_, cx| {
+            let translations = load.await;
+            cx.update(|cx| apply_menu_translations(translations, cx));
+        }));
+    }
+}
+
+pub fn init_app_menu_localization(fs: Arc<dyn Fs>, cx: &mut App) {
+    let store = ExtensionStore::global(cx);
+    let loader = cx.new(|_| MenuTranslationLoader::default());
+    loader.update(cx, |loader, cx| loader.reload(&store, &fs, false, cx));
+
+    cx.observe_global::<SettingsStore>({
+        let store = store.clone();
+        let loader = loader.clone();
+        let fs = fs.clone();
+        move |cx| loader.update(cx, |loader, cx| loader.reload(&store, &fs, false, cx))
+    })
+    .detach();
+
+    cx.subscribe(&store, move |store, event, cx| {
+        if matches!(event, Event::ExtensionsUpdated)
+            && ExtensionSettings::get_global(cx).ui_language_pack.is_some()
+        {
+            loader.update(cx, |loader, cx| loader.reload(&store, &fs, true, cx));
+        }
+    })
+    .detach();
+}
+
+fn apply_menu_translations(translations: Result<UiTranslations>, cx: &mut App) {
+    let notification_id = NotificationId::unique::<MenuTranslationLoader>();
+    let translations = match translations {
+        Ok(translations) => {
+            dismiss_app_notification(&notification_id, cx);
+            translations
+        }
+        Err(error) => {
+            log::error!("Failed to load UI language pack: {error:#}");
+            let message = format!("Could not load the UI language pack.\n{error:#}");
+            show_app_notification(notification_id, cx, move |cx| {
+                cx.new(|cx| MessageNotification::new(message.clone(), cx))
+            });
+            UiTranslations::default()
+        }
+    };
+
+    if cx.try_global::<UiTranslations>() != Some(&translations) {
+        cx.set_global(translations);
+        #[cfg(target_os = "macos")]
+        if option_env!("ZED_USE_CROSS_PLATFORM_MENU").is_none() {
+            super::reload_menus(cx);
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn translate_native_menu(menu: &mut Menu, cx: &App) {
+    // GPUI uses this name to register the system window list with AppKit.
+    if menu.name != "Window"
+        && let Some(label) = UiTranslations::get(menu.name.as_ref(), cx)
+    {
+        menu.name = label;
+    }
+    for item in &mut menu.items {
+        let name = match item {
+            MenuItem::Submenu(submenu) => {
+                translate_native_menu(submenu, cx);
+                continue;
+            }
+            MenuItem::Action { name, .. } => name,
+            MenuItem::SystemMenu(menu) => &mut menu.name,
+            MenuItem::Separator => continue,
+        };
+        if let Some(label) = UiTranslations::get(name.as_ref(), cx) {
+            *name = label;
+        }
+    }
+}
 
 pub fn app_menus(cx: &mut App) -> Vec<Menu> {
     let mut view_items = vec![
@@ -66,7 +205,7 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
         view_items.push(MenuItem::separator());
     }
 
-    vec![
+    let menus = vec![
         Menu {
             name: "Zed".into(),
             disabled: false,
@@ -337,5 +476,18 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
                 ),
             ],
         },
-    ]
+    ];
+
+    #[cfg(target_os = "macos")]
+    let menus = if option_env!("ZED_USE_CROSS_PLATFORM_MENU").is_none() {
+        let mut menus = menus;
+        for menu in &mut menus {
+            translate_native_menu(menu, cx);
+        }
+        menus
+    } else {
+        menus
+    };
+
+    menus
 }

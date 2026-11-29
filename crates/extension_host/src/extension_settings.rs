@@ -17,6 +17,7 @@ pub struct ExtensionSettings {
     pub auto_update_extensions: HashMap<Arc<str>, bool>,
     pub suggest_extensions: bool,
     pub granted_capabilities: Vec<ExtensionCapability>,
+    pub ui_language_pack: Option<Arc<str>>,
 }
 
 impl ExtensionSettings {
@@ -42,6 +43,11 @@ impl Settings for ExtensionSettings {
             auto_install_extensions: content.extension.auto_install_extensions.clone(),
             auto_update_extensions: content.extension.auto_update_extensions.clone(),
             suggest_extensions: content.extension.suggest_extensions,
+            ui_language_pack: content
+                .extension
+                .ui_language_pack
+                .as_ref()
+                .map(|pack| Arc::from(pack.0.as_str())),
             granted_capabilities: content
                 .extension
                 .granted_extension_capabilities

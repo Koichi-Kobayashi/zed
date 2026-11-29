@@ -1,3 +1,4 @@
+use extension::UiTranslations;
 use gpui::{Action, Entity, OwnedMenu, OwnedMenuItem, Subscription, actions};
 use project::DisableAiSettings;
 use settings::{Settings, SettingsStore};
@@ -48,6 +49,7 @@ pub struct ApplicationMenu {
     entries: SmallVec<[MenuEntry; 8]>,
     pending_menu_open: Option<String>,
     _settings_subscription: Subscription,
+    _translations_subscription: Subscription,
 }
 
 impl ApplicationMenu {
@@ -76,6 +78,14 @@ impl ApplicationMenu {
             entries,
             pending_menu_open: None,
             _settings_subscription: settings_subscription,
+            _translations_subscription: cx.observe_global::<UiTranslations>(|menu, cx| {
+                for entry in &menu.entries {
+                    if entry.handle.is_deployed() {
+                        entry.handle.hide(cx);
+                    }
+                }
+                cx.notify();
+            }),
         }
     }
 
@@ -143,7 +153,10 @@ impl ApplicationMenu {
                         checked,
                         disabled,
                         ..
-                    } => menu.action_checked_with_disabled(name, action, checked, disabled),
+                    } => {
+                        let label = UiTranslations::get(&name, cx).unwrap_or_else(|| name.into());
+                        menu.action_checked_with_disabled(label, action, checked, disabled)
+                    }
                     OwnedMenuItem::Submenu(submenu) => {
                         submenu
                             .items
@@ -156,8 +169,13 @@ impl ApplicationMenu {
                                     checked,
                                     disabled,
                                     ..
-                                } => menu
-                                    .action_checked_with_disabled(name, action, checked, disabled),
+                                } => {
+                                    let label = UiTranslations::get(&name, cx)
+                                        .unwrap_or_else(|| name.into());
+                                    menu.action_checked_with_disabled(
+                                        label, action, checked, disabled,
+                                    )
+                                }
                                 OwnedMenuItem::Submenu(_) => menu,
                                 OwnedMenuItem::SystemMenu(_) => {
                                     // A system menu doesn't make sense in this context, so ignore it
@@ -173,11 +191,15 @@ impl ApplicationMenu {
         })
     }
 
-    fn render_application_menu(&self, entry: &MenuEntry) -> impl IntoElement {
+    fn render_application_menu(&self, entry: &MenuEntry, cx: &App) -> impl IntoElement {
         let handle = entry.handle.clone();
 
         let menu_name = entry.menu.name.clone();
         let entry = entry.clone();
+        let aria_label = UiTranslations::get("Application menu", cx)
+            .unwrap_or_else(|| "Application menu".into());
+        let tooltip = UiTranslations::get("Open Application Menu", cx)
+            .unwrap_or_else(|| "Open Application Menu".into());
 
         // Application menu must have same ids as first menu item in standard menu
         div()
@@ -196,17 +218,20 @@ impl ApplicationMenu {
                         .style(ButtonStyle::Subtle)
                         .icon_size(IconSize::Small)
                         .tab_index(0isize)
-                        .aria_label("Application menu"),
-                        Tooltip::text("Open Application Menu"),
+                        .aria_label(aria_label),
+                        Tooltip::text(tooltip),
                     )
                     .with_handle(handle),
             )
     }
 
-    fn render_standard_menu(&self, entry: &MenuEntry) -> impl IntoElement {
+    fn render_standard_menu(&self, entry: &MenuEntry, cx: &App) -> impl IntoElement {
         let current_handle = entry.handle.clone();
 
+        // Menu-opening actions and element IDs still refer to the original name.
         let menu_name = entry.menu.name.clone();
+        let label =
+            UiTranslations::get(menu_name.as_ref(), cx).unwrap_or_else(|| menu_name.clone());
         let entry = entry.clone();
 
         let all_handles: Vec<_> = self
@@ -226,7 +251,7 @@ impl ApplicationMenu {
                     .trigger(
                         Button::new(
                             SharedString::from(format!("{}-menu-trigger", menu_name)),
-                            menu_name,
+                            label,
                         )
                         .style(ButtonStyle::Subtle)
                         .label_size(LabelSize::Small)
@@ -361,13 +386,13 @@ impl Render for ApplicationMenu {
             .flex_row()
             .gap_x_1()
             .when(!all_menus_shown && !self.entries.is_empty(), |this| {
-                this.child(self.render_application_menu(&self.entries[0]))
+                this.child(self.render_application_menu(&self.entries[0], cx))
             })
             .when(all_menus_shown, |this| {
                 this.children(
                     self.entries
                         .iter()
-                        .map(|entry| self.render_standard_menu(entry)),
+                        .map(|entry| self.render_standard_menu(entry, cx)),
                 )
             })
     }
@@ -375,6 +400,8 @@ impl Render for ApplicationMenu {
 
 #[cfg(test)]
 mod tests {
+    use extension::UiTranslations;
+    use fs::FakeFs;
     use gpui::{Action, Menu, MenuItem, OwnedMenu, OwnedMenuItem, TestAppContext, UpdateGlobal};
     use project::DisableAiSettings;
     use settings::{Settings, SettingsStore};
@@ -449,6 +476,45 @@ mod tests {
         let without_agent_panel =
             ApplicationMenu::build_entries(vec![owned_menu("View", "Diagnostics")]);
         assert!(!has_item(&without_agent_panel, "View", "Agent Panel"));
+    }
+
+    #[gpui::test]
+    async fn test_ui_language_pack_updates_menu_and_restores_english(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_file(
+            "/ui-translations.json",
+            r#"{"Diagnostics":"診断"}"#.as_bytes().to_vec(),
+        )
+        .await;
+        let translations = UiTranslations::load(fs.as_ref(), "/ui-translations.json".as_ref())
+            .await
+            .expect("translation catalog loads");
+
+        cx.update(|cx| cx.set_menus(vec![view_menu(true)]));
+        let (app_menu, visual) = cx.add_window_view(|window, cx| ApplicationMenu::new(window, cx));
+        let menu_handle = app_menu.read_with(visual, |menu, _| {
+            menu_entry(&menu.entries, "View").handle.clone()
+        });
+        let show_menu = |visual: &mut gpui::VisualTestContext| {
+            visual.update(|window, cx| menu_handle.show(window, cx));
+            visual.run_until_parked();
+            visual.update(|window, cx| window.draw(cx).clear(cx));
+        };
+
+        show_menu(visual);
+        assert!(visual.debug_bounds("MENU_ITEM-Diagnostics").is_some());
+
+        visual.update(|_, cx| cx.set_global(translations));
+        assert!(!menu_handle.is_deployed());
+        show_menu(visual);
+        assert!(visual.debug_bounds("MENU_ITEM-診断").is_some());
+        assert!(visual.debug_bounds("MENU_ITEM-Agent Panel").is_some());
+
+        visual.update(|_, cx| cx.set_global(UiTranslations::default()));
+        assert!(!menu_handle.is_deployed());
+        show_menu(visual);
+        assert!(visual.debug_bounds("MENU_ITEM-Diagnostics").is_some());
     }
 
     #[gpui::test]

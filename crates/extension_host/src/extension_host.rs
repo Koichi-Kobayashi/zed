@@ -17,7 +17,7 @@ use extension::extension_builder::{CompileExtensionOptions, ExtensionBuilder};
 use extension::{
     ExtensionContextServerProxy, ExtensionDebugAdapterProviderProxy, ExtensionEvents,
     ExtensionGrammarProxy, ExtensionHostProxy, ExtensionLanguageProxy,
-    ExtensionLanguageServerProxy, ExtensionSnippetProxy, ExtensionThemeProxy,
+    ExtensionLanguageServerProxy, ExtensionSnippetProxy, ExtensionThemeProxy, UiTranslations,
 };
 use fs::{Fs, RemoveOptions, RenameOptions};
 use futures::future::{Shared, join_all};
@@ -284,7 +284,12 @@ impl RemoteSyncExtensions {
 pub struct ExtensionIndexEntry {
     pub manifest: Arc<ExtensionManifest>,
     pub dev: bool,
+    // Older indexes need a scan to discover packs that were already installed.
+    pub has_ui_translations: Option<bool>,
+    pub ui_translations_digest: Option<String>,
 }
+
+const IMPORTED_UI_LANGUAGE_PACK_PREFIX: &str = "ui-language-pack-";
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug, Deserialize, Serialize)]
 pub struct ExtensionIndexThemeEntry {
@@ -436,6 +441,13 @@ impl ExtensionStore {
             extension_index = index;
             if let (Ok(Some(index_metadata)), Ok(Some(extensions_metadata))) =
                 (index_metadata, extensions_metadata)
+                && extension_index.extensions.values().all(|entry| {
+                    match entry.has_ui_translations {
+                        Some(false) => true,
+                        Some(true) => entry.ui_translations_digest.is_some(),
+                        None => false,
+                    }
+                })
                 && index_metadata
                     .mtime
                     .bad_is_greater_than(extensions_metadata.mtime)
@@ -564,6 +576,122 @@ impl ExtensionStore {
 
     pub fn installed_extensions(&self) -> &BTreeMap<Arc<str>, ExtensionIndexEntry> {
         &self.extension_index.extensions
+    }
+
+    pub fn ui_language_packs(&self) -> impl Iterator<Item = (&str, &ExtensionIndexEntry)> {
+        let entries = self.installed_extensions().iter();
+        let mut seen = BTreeSet::new();
+        // Prefer the extension's display name over the name assigned to an imported copy.
+        entries
+            .clone()
+            .filter(|(id, _)| !id.starts_with(IMPORTED_UI_LANGUAGE_PACK_PREFIX))
+            .chain(entries.filter(|(id, _)| id.starts_with(IMPORTED_UI_LANGUAGE_PACK_PREFIX)))
+            .filter_map(move |(id, entry)| {
+                let digest = entry.ui_translations_digest.as_deref()?;
+                seen.insert(digest).then_some((id.as_ref(), entry))
+            })
+    }
+
+    pub fn import_ui_language_pack(
+        &self,
+        source: PathBuf,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<String>> {
+        let fs = self.fs.clone();
+        let installed_dir = self.installed_dir.clone();
+        let staging_dir = self.staging_dir.clone();
+        let initial_index_load = self.initial_index_load.clone();
+        let load = cx.background_spawn({
+            let fs = fs.clone();
+            let source = source.clone();
+            async move {
+                anyhow::ensure!(
+                    source
+                        .extension()
+                        .is_some_and(|extension| extension.eq_ignore_ascii_case("json")),
+                    "Select a JSON language pack."
+                );
+                let translations = UiTranslations::load(fs.as_ref(), &source).await?;
+                let digest = translations.digest()?;
+                anyhow::Ok((translations, digest))
+            }
+        });
+
+        cx.spawn(async move |store, cx| {
+            let (translations, digest) = load.await?;
+            initial_index_load.await;
+            let existing = store.read_with(cx, |store, _| {
+                store.ui_language_packs().find_map(|(id, entry)| {
+                    (entry.ui_translations_digest.as_ref() == Some(&digest)).then(|| id.to_owned())
+                })
+            })?;
+            if let Some(id) = existing {
+                return Ok(id);
+            }
+
+            let id = format!("{IMPORTED_UI_LANGUAGE_PACK_PREFIX}{digest}");
+            cx.background_spawn({
+                let id = id.clone();
+                async move {
+                    let name = if source
+                        .file_name()
+                        .is_some_and(|name| name == UiTranslations::FILE_NAME)
+                    {
+                        source.parent().and_then(Path::file_name)
+                    } else {
+                        source.file_stem()
+                    }
+                    .and_then(std::ffi::OsStr::to_str)
+                    .context("The language pack needs a valid file name.")?;
+
+                    fs.create_dir(&staging_dir).await?;
+                    let staging = tempfile::Builder::new()
+                        .prefix(IMPORTED_UI_LANGUAGE_PACK_PREFIX)
+                        .tempdir_in(staging_dir)?;
+                    let manifest = toml::Table::from_iter([
+                        ("id".into(), id.clone().into()),
+                        ("name".into(), name.into()),
+                        ("version".into(), "0.0.1".into()),
+                        ("schema_version".into(), 1.into()),
+                    ]);
+                    let manifest = toml::to_string(&manifest)?;
+                    fs.write(&staging.path().join("extension.toml"), manifest.as_bytes())
+                        .await?;
+                    fs.write(
+                        &staging.path().join(UiTranslations::FILE_NAME),
+                        &serde_json::to_vec(&translations)?,
+                    )
+                    .await?;
+                    fs.rename(
+                        staging.path(),
+                        &installed_dir.join(&id),
+                        RenameOptions {
+                            overwrite: false,
+                            ignore_if_exists: true,
+                            create_parents: true,
+                        },
+                    )
+                    .await?;
+                    anyhow::Ok(())
+                }
+            })
+            .await?;
+            store
+                .update(cx, |store, cx| {
+                    store.reload(Some(Arc::from(id.as_str())), cx)
+                })?
+                .await;
+            anyhow::ensure!(
+                store.read_with(cx, |store, _| store
+                    .installed_extensions()
+                    .get(id.as_str())
+                    .is_some_and(
+                        |entry| entry.ui_translations_digest.as_ref() == Some(&digest)
+                    ))?,
+                "The imported language pack could not be registered."
+            );
+            Ok(id)
+        })
     }
 
     /// Returns the status of the extension, where outstanding operations take
@@ -1940,11 +2068,23 @@ impl ExtensionStore {
                 .get_or_insert(ExtensionLibraryKind::Rust);
         }
 
+        let catalog_path = extension_dir.join(UiTranslations::FILE_NAME);
+        let ui_translations_digest = if fs.is_file(&catalog_path).await {
+            UiTranslations::load(fs.as_ref(), &catalog_path)
+                .await
+                .and_then(|translations| translations.digest())
+                .with_context(|| format!("indexing {}", catalog_path.display()))
+                .log_err()
+        } else {
+            None
+        };
         index.extensions.insert(
             extension_id.clone(),
             ExtensionIndexEntry {
                 dev: is_dev,
                 manifest: Arc::new(extension_manifest),
+                has_ui_translations: Some(ui_translations_digest.is_some()),
+                ui_translations_digest,
             },
         );
 

@@ -104,6 +104,8 @@ fn remote_sync_entry(id: &str, manifest_body: &str) -> ExtensionIndexEntry {
     ExtensionIndexEntry {
         manifest: Arc::new(toml::from_str(&manifest).unwrap()),
         dev: false,
+        has_ui_translations: Some(false),
+        ui_translations_digest: None,
     }
 }
 
@@ -406,6 +408,8 @@ async fn test_extension_store(cx: &mut TestAppContext) {
                         language_model_providers: BTreeMap::default(),
                     }),
                     dev: false,
+                    has_ui_translations: Some(false),
+                    ui_translations_digest: None,
                 },
             ),
             (
@@ -437,6 +441,8 @@ async fn test_extension_store(cx: &mut TestAppContext) {
                         language_model_providers: BTreeMap::default(),
                     }),
                     dev: false,
+                    has_ui_translations: Some(false),
+                    ui_translations_digest: None,
                 },
             ),
         ]
@@ -623,6 +629,8 @@ async fn test_extension_store(cx: &mut TestAppContext) {
                 language_model_providers: BTreeMap::default(),
             }),
             dev: false,
+            has_ui_translations: Some(false),
+            ui_translations_digest: None,
         },
     );
     expected_index.themes.insert(
@@ -770,6 +778,110 @@ async fn test_extension_store(cx: &mut TestAppContext) {
             [LanguageName::new_static("Plain Text")]
         );
         assert_eq!(language_registry.grammar_names(), []);
+    });
+}
+
+#[gpui::test]
+async fn test_ui_language_pack_import_reuses_equivalent_catalogs(cx: &mut TestAppContext) {
+    init_test(cx);
+    let executor = cx.executor();
+    executor.allow_parking();
+    let fs = RealFs::new(None, executor.clone());
+    let extensions_tree = TempTree::new(json!({
+        "installed": {
+            "japanese-language-pack": {
+                "extension.toml": "id = 'japanese-language-pack'\nname = 'Japanese Language Pack'\nversion = '0.0.1'\nschema_version = 1",
+                "ui-translations.json": r#"{"File":"ファイル","Edit":"編集"}"#,
+            },
+            "ui-language-pack-legacy-copy": {
+                "extension.toml": "id = 'ui-language-pack-legacy-copy'\nname = 'Legacy copy'\nversion = '0.0.1'\nschema_version = 1",
+                "ui-translations.json": r#"{"Edit":"編集","File":"ファイル"}"#,
+            }
+        },
+        "Japanese.json": r#"{"Edit":"編集","View":"","File":"ファイル"}"#,
+        "French.json": r#"{"File":"Fichier"}"#,
+        "Invalid.json": r#"{"File":42}"#,
+    }));
+    let extensions_dir = extensions_tree
+        .path()
+        .canonicalize()
+        .expect("extension directory exists");
+    let http_client = FakeHttpClient::with_200_response();
+    let store = cx.new(|cx| {
+        ExtensionStore::new(
+            extensions_dir.clone(),
+            None,
+            Arc::new(ExtensionHostProxy::new()),
+            fs.clone(),
+            http_client.clone(),
+            http_client,
+            None,
+            NodeRuntime::unavailable(),
+            cx,
+        )
+    });
+    let mut events = cx.events(&store);
+    let _advance_reload_debounce = executor.spawn({
+        let executor = executor.clone();
+        async move {
+            while let Some(event) = events.next().await {
+                if matches!(event, Event::StartedReloading) {
+                    executor.advance_clock(RELOAD_DEBOUNCE_DURATION);
+                }
+            }
+        }
+    });
+    executor.advance_clock(RELOAD_DEBOUNCE_DURATION);
+
+    let japanese = store
+        .update(cx, |store, cx| {
+            store.import_ui_language_pack(extensions_dir.join("Japanese.json"), cx)
+        })
+        .await
+        .expect("equivalent catalog can be selected");
+    assert_eq!(japanese, "japanese-language-pack");
+    store.read_with(cx, |store, _| {
+        assert_eq!(store.installed_extensions().len(), 2);
+        assert_eq!(
+            store
+                .ui_language_packs()
+                .map(|(id, _)| id)
+                .collect::<Vec<_>>(),
+            [japanese.as_str()]
+        );
+    });
+
+    let french = store
+        .update(cx, |store, cx| {
+            store.import_ui_language_pack(extensions_dir.join("French.json"), cx)
+        })
+        .await
+        .expect("new catalog can be imported");
+    let french_again = store
+        .update(cx, |store, cx| {
+            store.import_ui_language_pack(extensions_dir.join("French.json"), cx)
+        })
+        .await
+        .expect("imported catalog can be selected again");
+    assert_eq!(french_again, french);
+    assert!(
+        store
+            .update(cx, |store, cx| store.import_ui_language_pack(
+                extensions_dir.join("Invalid.json"),
+                cx
+            ))
+            .await
+            .is_err()
+    );
+    store.read_with(cx, |store, _| {
+        assert_eq!(store.installed_extensions().len(), 3);
+        assert_eq!(
+            store
+                .ui_language_packs()
+                .map(|(id, _)| id)
+                .collect::<Vec<_>>(),
+            [japanese.as_str(), french.as_str()]
+        );
     });
 }
 
